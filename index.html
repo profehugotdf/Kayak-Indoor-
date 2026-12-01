@@ -170,7 +170,7 @@
 </head>
 <body>
 <header>
-  <div class="titulowrap"><h1>Kayak Indoor</h1><span class="ver">v162</span></div>
+  <div class="titulowrap"><h1>Kayak Indoor</h1><span class="ver">v163</span></div>
 </header>
 <nav class="tabs">
   <button class="sel" onclick="cambiarTab('sesion')">🛶 Sesión</button>
@@ -2693,6 +2693,11 @@
          De Rumbo (misma entrega): la costa de OpenStreetMap se pide a los tres
          servidores a la vez, con hasta 60 s y un reintento (antes uno por vez y se
          cortaba a los 25 s: de ahí el mar:0).
+   v163: 🌬️🌊 CLIMA Y MAR TAMBIÉN EN LA CARRERA VIRTUAL (Hugo, 1-dic: "¿en carrera virtual también se puede ver el clima y mar
+         actual?"). wxPara(R) solo devolvía el clima si R era el recorrido de la tarjeta Recorrido; con la carrera en otro
+         recorrido no había nada. Ahora toma el guardado de ese recorrido (wxDeRuta, caché WX_GUARD) y, al elegir el escenario
+         de la carrera, si no hay un dato de la última hora lo pide (wxBuscar(true, rutaCarrera)). Se ve igual que en la sesión:
+         flecha del viento, olas y agua, nubes, lluvia y las olas reales en la vista 3D.
    v162: 🌊 ESTADO DEL MAR ACTUAL (Hugo, 1-dic: "¿se puede poner el clima y condición del mar actual?"). Junto con el clima,
          marTraer() pide a Open-Meteo Marine (gratis, sin clave) olas (altura, período y de dónde vienen), mar de viento, mar
          de fondo, temperatura del agua y corriente, y se guarda con el clima (W.mar; W.marErr si no hay). Se ve en la tarjeta
@@ -5702,6 +5707,8 @@ async function elegirRutaCarrera(nombre) {
   rutaCarrera = null;
   if (nombre) { try { const o = await idbRutas('get', nombre); if (o) rutaCarrera = rutaVista(decodificarRuta(o)); } catch (e) { errLogKy(e); toast('No pude abrir ese recorrido'); } }
   renderCarrera();
+  // v163: clima y mar de ahora en el recorrido de la carrera (si está prendido y no hay un dato de la última hora)
+  if (rutaCarrera && wxCfg().on) { const W = wxPara(rutaCarrera); if (!W || (W.fuente !== 'a mano' && Date.now() - W.at > 3600000)) wxBuscar(true, rutaCarrera); }
 }
 function errLogKy(e) { try { console.warn(e); } catch (_) {} }
 // dibuja con el recorrido de la carrera como si fuera el de la sesión (las funciones del recorrido leen rutaActiva)
@@ -7922,7 +7929,7 @@ var WX = null;
 const K_WX = LS_PREFIX + 'wx', K_WX_LAST = LS_PREFIX + 'wx_ultimos';
 function wxCfg() { return lsGet(K_WX, {}) || {}; }
 function wxGuardarCfg(o) { try { lsSet(K_WX, Object.assign(wxCfg(), o)); } catch (e) { toast('No se pudo guardar el ajuste del clima: ' + e.message); } }
-function wxGuardarDato(W) { const all = lsGet(K_WX_LAST, {}) || {}; all[W.ruta] = W; const ks = Object.keys(all); if (ks.length > 40) delete all[ks[0]];
+function wxGuardarDato(W) { WX_GUARD = null; const all = lsGet(K_WX_LAST, {}) || {}; all[W.ruta] = W; const ks = Object.keys(all); if (ks.length > 40) delete all[ks[0]];
   try { lsSet(K_WX_LAST, all); } catch (e) { toast('No se pudo guardar el clima: ' + e.message); } }
 // el clima que vale para el recorrido R (o null)
 // ---- 🌊 v162: ESTADO DEL MAR (solo Kayak; el bloque de clima de arriba es el mismo en las tres apps y no se toca).
@@ -7957,7 +7964,15 @@ function marOlasK3D(W) {
   return { wave: Math.max(0.06, Math.min(2.4, M.ola / 1.0)), chop: Math.max(0.3, Math.min(2.0, 0.35 + (M.olaViento != null ? M.olaViento : M.ola * 0.5) * 1.6)),
     crest: M.ola >= 1.0 || (W.v || 0) >= 9 ? 1 : 0 };
 }
-function wxPara(R) { return R && wxCfg().on && WX && WX.ruta === R.nombre ? WX : null; }
+// v163: el clima de CUALQUIER recorrido (antes solo el de la tarjeta Recorrido): así la Carrera virtual en otro recorrido también lo tiene.
+// Los guardados se leen una vez y se cachean (WX_GUARD); wxGuardarDato limpia la caché.
+let WX_GUARD = null;
+function wxDeRuta(nombre) { if (!WX_GUARD) WX_GUARD = lsGet(K_WX_LAST, {}) || {}; return WX_GUARD[nombre] || null; }
+function wxPara(R) {
+  if (!R || !wxCfg().on) return null;
+  if (WX && WX.ruta === R.nombre) return WX;
+  return wxDeRuta(R.nombre);
+}
 function wxCargarDeRuta() { const R = rutaActiva; WX = R ? ((lsGet(K_WX_LAST, {}) || {})[R.nombre] || null) : null; wxUI();
   if (R && wxCfg().on && (!WX || (WX.fuente !== 'a mano' && Date.now() - WX.at > 3600000))) wxBuscar(true); }
 function wxUI() {
@@ -7969,18 +7984,19 @@ function wxUI() {
   if (R && WX && WX.ruta === R.nombre && WX.fuente !== 'a mano')   // v162: el mar
     el.innerHTML += '<br>🌊 ' + (WX.mar ? marTexto(WX.mar) + ' <span style="opacity:.7">(modelo de 5–25 km: en bahías y canales es aproximado)</span>' : (WX.marErr || 'sin datos del mar: tocá 🔄'));
 }
-async function wxBuscar(silencioso) {
-  const R = rutaActiva; if (!R) { if (!silencioso) toast('Elegí un recorrido primero'); return; }
+async function wxBuscar(silencioso, Rx) {
+  const R = Rx || rutaActiva; if (!R) { if (!silencioso) toast('Elegí un recorrido primero'); return; }
+  const esActiva = !Rx || (rutaActiva && Rx.nombre === rutaActiva.nombre);   // v163: también para el recorrido de la Carrera
   let la = 0, lo = 0; for (const p of R.ll) { la += p[0]; lo += p[1]; } la /= R.ll.length; lo /= R.ll.length;
-  if (!silencioso) document.getElementById('wxInfo').textContent = 'Buscando el clima de ahora…';
+  if (!silencioso && esActiva) document.getElementById('wxInfo').textContent = 'Buscando el clima de ahora…';
   try {
     const W = await wxTraer(la, lo); W.ruta = R.nombre;
     try { W.mar = await marTraer(la, lo); if (!W.mar) W.marErr = 'sin datos del mar acá (lago o lugar sin modelo de olas)'; }   // v162
     catch (e) { W.mar = null; W.marErr = 'no pude traer el mar: ' + (e.message || e); }
-    WX = W; wxGuardarDato(W);
+    if (esActiva) WX = W; wxGuardarDato(W);
   }
   catch (e) { if (!silencioso) toast('No pude traer el clima: ' + (e.message || e)); }
-  wxUI(); renderSesionVivo();
+  if (esActiva) { wxUI(); renderSesionVivo(); } else if (typeof renderCarrera === 'function') renderCarrera();
 }
 function wxCambio() { wxGuardarCfg({ on: document.getElementById('wxOn').checked, vel: document.getElementById('wxVel').checked }); if (wxCfg().on && rutaActiva && !(WX && WX.ruta === rutaActiva.nombre)) wxBuscar(true); wxUI(); renderSesionVivo(); }
 function wxManualUsar() {
