@@ -170,7 +170,7 @@
 </head>
 <body>
 <header>
-  <div class="titulowrap"><h1>Kayak Indoor</h1><span class="ver">v163</span></div>
+  <div class="titulowrap"><h1>Kayak Indoor</h1><span class="ver">v164</span></div>
 </header>
 <nav class="tabs">
   <button class="sel" onclick="cambiarTab('sesion')">🛶 Sesión</button>
@@ -2693,6 +2693,14 @@
          De Rumbo (misma entrega): la costa de OpenStreetMap se pide a los tres
          servidores a la vez, con hasta 60 s y un reintento (antes uno por vez y se
          cortaba a los 25 s: de ahí el mar:0).
+   v164: ☁️🌊 EL CLIMA REAL SE VE EN LA VISTA 3D (Hugo, 1-dic, con captura de la carrera: "ahora hay viento y nubes y ahí se ve el
+         agua tranquila"). En la captura no estaba ni la flecha del viento: el clima venía apagado de fábrica y había que prenderlo
+         en la tarjeta Recorrido. Ahora se ve por defecto (wxCfg: on sin guardar = prendido; cambiar la velocidad con el viento
+         sigue siendo opcional). La carrera pide el clima también cuando arranca con el recorrido de la Sesión (wxCarreraAsegurar;
+         antes solo al cambiarlo en el desplegable). En 3D el cielo ya no es "día" o "tormenta": k3dMezcla(W) da g (nubes y
+         lluvia, 0 = despejado, 1 = tormenta) y el motor mezcla los colores, la luz, la bruma y las nubes (setMezcla; el sol no se
+         mueve); las olas son las del mar real o las que levanta el viento, lo mayor (el modelo del mar es de 5–25 km y en una
+         bahía con viento fuerte da olas chicas), con crestas blancas desde 9 m/s.
    v163: 🌬️🌊 CLIMA Y MAR TAMBIÉN EN LA CARRERA VIRTUAL (Hugo, 1-dic: "¿en carrera virtual también se puede ver el clima y mar
          actual?"). wxPara(R) solo devolvía el clima si R era el recorrido de la tarjeta Recorrido; con la carrera en otro
          recorrido no había nada. Ahora toma el guardado de ese recorrido (wxDeRuta, caché WX_GUARD) y, al elegir el escenario
@@ -5692,7 +5700,7 @@ function verCarreraVirtual() {
   document.getElementById('sliderCarrera').max = carreraDuracionMax;
   document.getElementById('sliderCarrera').value = 0;
   renderSelectorCamaraCarrera();
-  rutaCarrera = rutaActiva; poblarRutasCarrera(); // v110: arranca con el recorrido elegido en Sesión
+  rutaCarrera = rutaActiva; poblarRutasCarrera(); wxCarreraAsegurar(); // v110: arranca con el recorrido elegido en Sesión; v164: con su clima
   cambiarTab('carrera');
 }
 // v110: escenario de la carrera virtual: el lago o un recorrido guardado (los de Rumbo, con su paisaje)
@@ -5708,6 +5716,10 @@ async function elegirRutaCarrera(nombre) {
   if (nombre) { try { const o = await idbRutas('get', nombre); if (o) rutaCarrera = rutaVista(decodificarRuta(o)); } catch (e) { errLogKy(e); toast('No pude abrir ese recorrido'); } }
   renderCarrera();
   // v163: clima y mar de ahora en el recorrido de la carrera (si está prendido y no hay un dato de la última hora)
+  wxCarreraAsegurar();
+}
+// v164: el clima del recorrido de la carrera, también cuando arranca con el de la Sesión (antes solo al cambiarlo en el desplegable)
+function wxCarreraAsegurar() {
   if (rutaCarrera && wxCfg().on) { const W = wxPara(rutaCarrera); if (!W || (W.fuente !== 'a mano' && Date.now() - W.at > 3600000)) wxBuscar(true, rutaCarrera); }
 }
 function errLogKy(e) { try { console.warn(e); } catch (_) {} }
@@ -5789,7 +5801,7 @@ function dibujarCarreraK3D(ctx, w, h, posiciones, idxCam) {
       lat: carril(i), tint: hexColor01(p.corredor.color), recol: true }); });
   const ok = K3D.draw(ctx, w, h, { key: R.nombre + '|' + (R.sentido || '') + '|' + Math.round(R.L), o: k3dPaquete(R), dRuta: distanciaEnRuta(R, cam.distancia), Lapp: R.L, lat: carril(idxCam),
     velMs: carreraPlaying ? vel : 0, cad: fin(cam.corredor) ? 0 : cadenciaCorredorEnT(pts, carreraT), T: cam.corredor.fase, otros, tint: hexColor01(cam.corredor.color),
-    clima: k3dClima(R), olas: marOlasK3D(wxPara(R)), cam: k3dCam, wind: wxPara(R), kf: typeof editorDatos !== 'undefined' ? editorDatos : null });
+    clima: k3dClima(R), mezcla: k3dMezcla(wxPara(R)), cam: k3dCam, wind: wxPara(R), kf: typeof editorDatos !== 'undefined' ? editorDatos : null });
   k3dActivaCarrera = ok;
   if (!ok) { if (!K3D.listo(R.nombre + '|' + (R.sentido || '') + '|' + Math.round(R.L)) && K3D.ok()) setTimeout(() => { try { renderCarrera(); } catch (e) { errorGL(e); } }, 300); return false; }
   if (performance.now() - k3dCamCartel < 1600) { ctx.save(); ctx.font = 'bold 15px system-ui,sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = 'rgba(10,20,30,.6)';
@@ -7537,10 +7549,14 @@ function render(){
 
 cv.addEventListener('webglcontextlost',e=>{e.preventDefault();lost=true;note('contexto gráfico perdido');});
 cv.addEventListener('webglcontextrestored',()=>{failed='se perdió el contexto gráfico: recargá la página';});
-return {cv,gl,mundoRumbo,aplicarMundo,update,render,resize,CLIMAS,setClima:k=>{if(CLIMAS[k]){cfg.clima=k;CL=CLIMAS[k];}},setOlas:o=>{CL=Object.assign({},CLIMAS[cfg.clima]||CLIMAS.dia,o);},setCam:i=>{cfg.camara=i;},
+return {cv,gl,mundoRumbo,aplicarMundo,update,render,resize,CLIMAS,setClima:k=>{if(CLIMAS[k]){cfg.clima=k;CL=CLIMAS[k];}},setOlas:o=>{CL=Object.assign({},CLIMAS[cfg.clima]||CLIMAS.dia,o);},
+  setMezcla:m=>{const a=CLIMAS.dia,b=CLIMAS.tormenta,g=clamp(m.g||0,0,1),o={};   // v164: cielo según las nubes y la lluvia reales (0 = despejado, 1 = tormenta); el sol no se mueve
+    for(const k in a){const x=a[k],y=b[k];o[k]=(k==='sun'||k==='sr'||typeof x==='string'||y==null)?x:Array.isArray(x)?x.map((v,i)=>v+(y[i]-v)*g):x+(y-x)*g;}
+    cfg.clima='dia';CL=Object.assign(o,m.olas||{});},setCam:i=>{cfg.camara=i;},
   setKF:k=>{KF_APP=k;},dbg:()=>({x:KP.x,z:KP.z,h:KP.h,eye:KP.eye,tgt:KP.tgt,d:S.distanciaM,L:W3&&W3.ruta.L}),W:()=>W3,info:()=>W3&&W3.info,L:()=>W3?W3.ruta.L:0};
 }
 // st: {key (ruta+sentido), o (paquete), dRuta (m en la ruta de la app), Lapp, velMs, cad, T, ghost (m en la ruta de la app o null) u otros [{d,T,cad,lat,tint}], clima, cam, kf}
+let mezclaK='';
 function draw(ctx,w,h,st){
   if(failed||lost)return false;
   try{
@@ -7553,7 +7569,7 @@ function draw(ctx,w,h,st){
       return false;
     }
     const now=performance.now(),dt=ultimo?Math.min(0.05,(now-ultimo)/1000):0.016;ultimo=now;
-    if(st.clima)E.setClima(st.clima);if(st.olas)E.setOlas(st.olas);E.setCam(st.cam|0);E.setKF(st.kf||null);   // v162: olas del mar real
+    if(st.mezcla){const mk=JSON.stringify(st.mezcla);if(mk!==mezclaK){mezclaK=mk;E.setMezcla(st.mezcla);}}else{mezclaK='';if(st.clima)E.setClima(st.clima);if(st.olas)E.setOlas(st.olas);}E.setCam(st.cam|0);E.setKF(st.kf||null);   // v162: olas del mar real
     const L=E.L(),k=st.Lapp>0?L/st.Lapp:1,dd=st.dRuta*k;
     const t0=performance.now();
     E.update(dt,{d:dd,dHz:st.dRuta,lat:st.lat||0,wind:st.wind?(()=>{const a=(st.wind.dir+180)*Math.PI/180,V=st.wind.v||0;return [-Math.sin(a),Math.cos(a),Math.max(0,Math.min(1,(V-1.5)/8)),V>1.5?0.4+V*0.12:0];})():null,velMs:st.velMs||0,cad:st.cad||0,T:st.T||0,tint:st.tint||null,otros:(st.otros||(st.ghost!=null?[{d:st.ghost,T:st.ghostT||0,cad:st.ghostCad||0,lat:2,foco:true}]:[])).map(o=>Object.assign({},o,{d:o.d*k}))});
@@ -7927,7 +7943,7 @@ function wxFlecha(ctx, x, y, W, rel) {
 // --- v111: el clima en Kayak. El dato se guarda por recorrido (WX.ruta = nombre) y solo se usa en ese recorrido.
 var WX = null;
 const K_WX = LS_PREFIX + 'wx', K_WX_LAST = LS_PREFIX + 'wx_ultimos';
-function wxCfg() { return lsGet(K_WX, {}) || {}; }
+function wxCfg() { const c = lsGet(K_WX, {}) || {}; if (c.on === undefined) c.on = true; return c; }   // v164: el clima se ve por defecto (antes había que prenderlo); 'vel' sigue apagado
 function wxGuardarCfg(o) { try { lsSet(K_WX, Object.assign(wxCfg(), o)); } catch (e) { toast('No se pudo guardar el ajuste del clima: ' + e.message); } }
 function wxGuardarDato(W) { WX_GUARD = null; const all = lsGet(K_WX_LAST, {}) || {}; all[W.ruta] = W; const ks = Object.keys(all); if (ks.length > 40) delete all[ks[0]];
   try { lsSet(K_WX_LAST, all); } catch (e) { toast('No se pudo guardar el clima: ' + e.message); } }
@@ -7996,7 +8012,7 @@ async function wxBuscar(silencioso, Rx) {
     if (esActiva) WX = W; wxGuardarDato(W);
   }
   catch (e) { if (!silencioso) toast('No pude traer el clima: ' + (e.message || e)); }
-  if (esActiva) { wxUI(); renderSesionVivo(); } else if (typeof renderCarrera === 'function') renderCarrera();
+  if (esActiva) { wxUI(); renderSesionVivo(); } if (Rx && typeof renderCarrera === 'function') renderCarrera();
 }
 function wxCambio() { wxGuardarCfg({ on: document.getElementById('wxOn').checked, vel: document.getElementById('wxVel').checked }); if (wxCfg().on && rutaActiva && !(WX && WX.ruta === rutaActiva.nombre)) wxBuscar(true); wxUI(); renderSesionVivo(); }
 function wxManualUsar() {
@@ -8625,6 +8641,19 @@ function k3dPonerCam(i) {
 let k3dCad = 0, k3dDLast = null, k3dTLast = 0, k3dVisible = false, k3dRAF = null, k3dLast = 0;
 function k3dPaquete(R) { const o = R.raw || {};
   return { name: R.nombre, ll: R.ll, loop: R.loop, shore: R.sh ? { u: R.sh, pu: R.pf, off: R.off || undefined } : null, hz: R.hz, edif: R.edifRaw, calles: R.callesRaw, elems: o.elems || [] }; }
+// v164: el clima real en la vista 3D, continuo: g = cuánto se parece a tormenta (nubes y lluvia) y las olas = las del mar real o,
+// si no hay dato del mar (lago, sin internet), las que levanta el viento. Se toma lo mayor de las dos: el modelo del mar es de
+// 5–25 km y en una bahía con viento fuerte da olas chicas. Sin clima → null (queda el día de siempre).
+function k3dMezcla(W) {
+  if (!W) return null;
+  const V = W.v || 0, nub = W.fuente === 'a mano' ? 20 : (W.nubes || 0), ll = W.lluvia || 0;
+  const g = Math.min(1, nub / 100 * 0.7 + (ll > 0 ? 0.3 + Math.min(0.3, ll * 0.1) : 0) + Math.max(0, ((W.raf || V) - 12) * 0.03));
+  const ov = { wave: Math.min(1.8, 0.2 + V * 0.09), chop: Math.min(2, 0.5 + V * 0.13), crest: V >= 9 ? 1 : 0 };
+  const om = marOlasK3D(W);
+  const olas = om ? { wave: Math.max(om.wave, ov.wave * 0.8), chop: Math.max(om.chop, ov.chop), crest: Math.max(om.crest, ov.crest) } : ov;
+  const r = x => Math.round(x * 100) / 100;
+  return { g: r(g), olas: { wave: r(olas.wave), chop: r(olas.chop), crest: olas.crest } };
+}
 function k3dClima(R) { const W = wxPara(R); if (!W) return 'dia'; if ((W.lluvia || 0) > 0.2 || (W.raf || 0) > 15) return 'tormenta'; if ((W.nubes || 0) > 92) return 'niebla'; return 'dia'; }
 // v148: el fantasma rema con SU cadencia: la del segundo de la sesión guardada (puntos[].cadencia). Si esa sesión no la tiene (cadencia null), se estima
 // con su velocidad y la relación paladas/velocidad de ahora (o 60 ppm si todavía no remás). Las sesiones se leen una sola vez por sesión, no en cada cuadro.
@@ -8659,7 +8688,7 @@ function dibujarK3D(ctx, w, h, horizonY) {
     const dtG = k3dGLast ? Math.min(0.1, (now - k3dGLast) / 1000) : 0; k3dGT = (k3dGT + (gCad / 15) * dtG) % 8; }
   k3dGLast = now;
   const ok = K3D.draw(ctx, w, h, { key: R.nombre + '|' + (R.sentido || '') + '|' + Math.round(R.L), o: k3dPaquete(R), dRuta: d, Lapp: R.L, velMs: vel, cad, T: tGlobalVivo,
-    ghost: dGhost != null ? distanciaEnRuta(R, dGhost) : null, ghostT: k3dGT, ghostCad: gCad, clima: k3dClima(R), olas: marOlasK3D(wxPara(R)), cam: k3dCam, wind: wxPara(R), kf: typeof editorDatos !== 'undefined' ? editorDatos : null });
+    ghost: dGhost != null ? distanciaEnRuta(R, dGhost) : null, ghostT: k3dGT, ghostCad: gCad, clima: k3dClima(R), mezcla: k3dMezcla(wxPara(R)), cam: k3dCam, wind: wxPara(R), kf: typeof editorDatos !== 'undefined' ? editorDatos : null });
   k3dActiva = ok;
   if (!ok) return false;
   if (now - k3dCamCartel < 1600) {   // v146: cartel de la cámara elegida
