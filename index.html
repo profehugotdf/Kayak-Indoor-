@@ -170,7 +170,7 @@
 </head>
 <body>
 <header>
-  <div class="titulowrap"><h1>Kayak Indoor</h1><span class="ver">v161</span></div>
+  <div class="titulowrap"><h1>Kayak Indoor</h1><span class="ver">v162</span></div>
 </header>
 <nav class="tabs">
   <button class="sel" onclick="cambiarTab('sesion')">🛶 Sesión</button>
@@ -2693,6 +2693,12 @@
          De Rumbo (misma entrega): la costa de OpenStreetMap se pide a los tres
          servidores a la vez, con hasta 60 s y un reintento (antes uno por vez y se
          cortaba a los 25 s: de ahí el mar:0).
+   v162: 🌊 ESTADO DEL MAR ACTUAL (Hugo, 1-dic: "¿se puede poner el clima y condición del mar actual?"). Junto con el clima,
+         marTraer() pide a Open-Meteo Marine (gratis, sin clave) olas (altura, período y de dónde vienen), mar de viento, mar
+         de fondo, temperatura del agua y corriente, y se guarda con el clima (W.mar; W.marErr si no hay). Se ve en la tarjeta
+         del clima (marTexto), con "🌊 0,4 m · 7 °C" debajo de la flecha del viento, en la vista 3D (marOlasK3D → setOlas:
+         altura de las olas, picado del mar de viento y crestas blancas con mar grande o viento fuerte) y en el 2D (el kayak
+         se hamaca más o menos, marKVivo). Es un modelo de 5–25 km: en bahías y canales es aproximado; en lagos no hay dato.
    v161: 👥 HASTA 8 EN LA CARRERA VIRTUAL (Hugo, 27-nov: "ahora que la vista 3D es espectacular se podría poner más
          fantasmas en la carrera virtual"). CARRERA_MAX = 8 (antes 3), 8 colores en CARRERA_COLORES (el 3D los usa de
          color del casco: hexColor01 + uRecol en el shader, solo las caras rojas del casco), atajos "Últimas 5" y "Las 5 más rápidas". En el 3D cada uno sigue en su carril fijo a 2 m
@@ -5776,7 +5782,7 @@ function dibujarCarreraK3D(ctx, w, h, posiciones, idxCam) {
       lat: carril(i), tint: hexColor01(p.corredor.color), recol: true }); });
   const ok = K3D.draw(ctx, w, h, { key: R.nombre + '|' + (R.sentido || '') + '|' + Math.round(R.L), o: k3dPaquete(R), dRuta: distanciaEnRuta(R, cam.distancia), Lapp: R.L, lat: carril(idxCam),
     velMs: carreraPlaying ? vel : 0, cad: fin(cam.corredor) ? 0 : cadenciaCorredorEnT(pts, carreraT), T: cam.corredor.fase, otros, tint: hexColor01(cam.corredor.color),
-    clima: k3dClima(R), cam: k3dCam, wind: wxPara(R), kf: typeof editorDatos !== 'undefined' ? editorDatos : null });
+    clima: k3dClima(R), olas: marOlasK3D(wxPara(R)), cam: k3dCam, wind: wxPara(R), kf: typeof editorDatos !== 'undefined' ? editorDatos : null });
   k3dActivaCarrera = ok;
   if (!ok) { if (!K3D.listo(R.nombre + '|' + (R.sentido || '') + '|' + Math.round(R.L)) && K3D.ok()) setTimeout(() => { try { renderCarrera(); } catch (e) { errorGL(e); } }, 300); return false; }
   if (performance.now() - k3dCamCartel < 1600) { ctx.save(); ctx.font = 'bold 15px system-ui,sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = 'rgba(10,20,30,.6)';
@@ -7524,7 +7530,7 @@ function render(){
 
 cv.addEventListener('webglcontextlost',e=>{e.preventDefault();lost=true;note('contexto gráfico perdido');});
 cv.addEventListener('webglcontextrestored',()=>{failed='se perdió el contexto gráfico: recargá la página';});
-return {cv,gl,mundoRumbo,aplicarMundo,update,render,resize,CLIMAS,setClima:k=>{if(CLIMAS[k]){cfg.clima=k;CL=CLIMAS[k];}},setCam:i=>{cfg.camara=i;},
+return {cv,gl,mundoRumbo,aplicarMundo,update,render,resize,CLIMAS,setClima:k=>{if(CLIMAS[k]){cfg.clima=k;CL=CLIMAS[k];}},setOlas:o=>{CL=Object.assign({},CLIMAS[cfg.clima]||CLIMAS.dia,o);},setCam:i=>{cfg.camara=i;},
   setKF:k=>{KF_APP=k;},dbg:()=>({x:KP.x,z:KP.z,h:KP.h,eye:KP.eye,tgt:KP.tgt,d:S.distanciaM,L:W3&&W3.ruta.L}),W:()=>W3,info:()=>W3&&W3.info,L:()=>W3?W3.ruta.L:0};
 }
 // st: {key (ruta+sentido), o (paquete), dRuta (m en la ruta de la app), Lapp, velMs, cad, T, ghost (m en la ruta de la app o null) u otros [{d,T,cad,lat,tint}], clima, cam, kf}
@@ -7540,7 +7546,7 @@ function draw(ctx,w,h,st){
       return false;
     }
     const now=performance.now(),dt=ultimo?Math.min(0.05,(now-ultimo)/1000):0.016;ultimo=now;
-    if(st.clima)E.setClima(st.clima);E.setCam(st.cam|0);E.setKF(st.kf||null);
+    if(st.clima)E.setClima(st.clima);if(st.olas)E.setOlas(st.olas);E.setCam(st.cam|0);E.setKF(st.kf||null);   // v162: olas del mar real
     const L=E.L(),k=st.Lapp>0?L/st.Lapp:1,dd=st.dRuta*k;
     const t0=performance.now();
     E.update(dt,{d:dd,dHz:st.dRuta,lat:st.lat||0,wind:st.wind?(()=>{const a=(st.wind.dir+180)*Math.PI/180,V=st.wind.v||0;return [-Math.sin(a),Math.cos(a),Math.max(0,Math.min(1,(V-1.5)/8)),V>1.5?0.4+V*0.12:0];})():null,velMs:st.velMs||0,cad:st.cad||0,T:st.T||0,tint:st.tint||null,otros:(st.otros||(st.ghost!=null?[{d:st.ghost,T:st.ghostT||0,cad:st.ghostCad||0,lat:2,foco:true}]:[])).map(o=>Object.assign({},o,{d:o.d*k}))});
@@ -7919,20 +7925,60 @@ function wxGuardarCfg(o) { try { lsSet(K_WX, Object.assign(wxCfg(), o)); } catch
 function wxGuardarDato(W) { const all = lsGet(K_WX_LAST, {}) || {}; all[W.ruta] = W; const ks = Object.keys(all); if (ks.length > 40) delete all[ks[0]];
   try { lsSet(K_WX_LAST, all); } catch (e) { toast('No se pudo guardar el clima: ' + e.message); } }
 // el clima que vale para el recorrido R (o null)
+// ---- 🌊 v162: ESTADO DEL MAR (solo Kayak; el bloque de clima de arriba es el mismo en las tres apps y no se toca).
+// Open-Meteo Marine (gratis, sin clave): olas (altura significativa, período y de dónde vienen), mar de viento, mar de fondo,
+// temperatura del agua y corriente. Es un modelo de 5–25 km: en bahías y canales angostos es aproximado, y en lagos no hay dato.
+const MAR_URL = "https://marine-api.open-meteo.com/v1/marine";
+async function marTraer(lat, lon) {
+  const u = MAR_URL + "?latitude=" + lat.toFixed(4) + "&longitude=" + lon.toFixed(4) +
+    "&current=wave_height,wave_direction,wave_period,wind_wave_height,swell_wave_height,swell_wave_direction,swell_wave_period,sea_surface_temperature,ocean_current_velocity,ocean_current_direction&timezone=auto";
+  const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 15000);
+  let r; try { r = await fetch(u, { signal: ctl.signal }); } finally { clearTimeout(to); }
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  const c = (await r.json()).current || {}, n = (v) => (v == null || !isFinite(+v) ? null : +v);
+  const M = { ola: n(c.wave_height), olaDir: n(c.wave_direction), olaPer: n(c.wave_period), olaViento: n(c.wind_wave_height),
+    fondo: n(c.swell_wave_height), fondoDir: n(c.swell_wave_direction), fondoPer: n(c.swell_wave_period), agua: n(c.sea_surface_temperature),
+    corr: c.ocean_current_velocity != null ? n(c.ocean_current_velocity) / 3.6 : null, corrDir: n(c.ocean_current_direction), at: Date.now() };   // corriente: km/h → m/s
+  return M.ola == null && M.agua == null ? null : M;   // sin nada = lago o lugar sin modelo de mar
+}
+function marTexto(M) {
+  if (!M) return "";
+  const f1 = (v) => v.toFixed(1).replace(".", ","), p = [];
+  if (M.ola != null) p.push("olas " + f1(M.ola) + " m" + (M.olaPer ? " cada " + Math.round(M.olaPer) + " s" : "") + (M.olaDir != null ? " del " + wxDe(M.olaDir) : ""));
+  if (M.fondo != null && M.fondo >= 0.1) p.push("mar de fondo " + f1(M.fondo) + " m" + (M.fondoDir != null ? " del " + wxDe(M.fondoDir) : ""));
+  if (M.agua != null) p.push("agua " + Math.round(M.agua) + " °C");
+  if (M.corr != null && M.corr >= 0.05) p.push("corriente " + f1(M.corr * 1.944) + " nudos hacia el " + wxDe(M.corrDir || 0));
+  return p.join(" · ");
+}
+// el mar real en la vista 3D: altura de las olas (uWave), picado del mar de viento (uChop) y crestas blancas con mar grande o mucho viento
+let marKVivo = 1;   // 2D: cuánto se hamaca el kayak (1 = lo de siempre, con olas de ~0,45 m)
+function marOlasK3D(W) {
+  const M = W && W.mar; if (!M || M.ola == null) return null;
+  return { wave: Math.max(0.06, Math.min(2.4, M.ola / 1.0)), chop: Math.max(0.3, Math.min(2.0, 0.35 + (M.olaViento != null ? M.olaViento : M.ola * 0.5) * 1.6)),
+    crest: M.ola >= 1.0 || (W.v || 0) >= 9 ? 1 : 0 };
+}
 function wxPara(R) { return R && wxCfg().on && WX && WX.ruta === R.nombre ? WX : null; }
 function wxCargarDeRuta() { const R = rutaActiva; WX = R ? ((lsGet(K_WX_LAST, {}) || {})[R.nombre] || null) : null; wxUI();
   if (R && wxCfg().on && (!WX || (WX.fuente !== 'a mano' && Date.now() - WX.at > 3600000))) wxBuscar(true); }
 function wxUI() {
   const el = document.getElementById('wxInfo'); if (!el) return; const c = wxCfg(), R = rutaActiva;
+  marKVivo = c.on && WX && WX.mar && WX.mar.ola != null ? Math.max(0.3, Math.min(3, WX.mar.ola / 0.45)) : 1;   // v162
   document.getElementById('wxOn').checked = !!c.on; document.getElementById('wxVel').checked = !!c.vel;
   el.innerHTML = !R ? 'Elegí un recorrido para traer su clima.' : (WX && WX.ruta === R.nombre) ? ('💨 ' + wxTexto(WX) + ' <span style="opacity:.7">(' + (WX.fuente === 'a mano' ? 'puesto a mano' : wxEdad(WX) + ', ' + WX.fuente) + ')</span>')
     : 'Sin datos todavía: tocá 🔄 (hace falta internet). Se ve en la animación y, si querés, cambia la velocidad según para dónde vaya cada tramo.';
+  if (R && WX && WX.ruta === R.nombre && WX.fuente !== 'a mano')   // v162: el mar
+    el.innerHTML += '<br>🌊 ' + (WX.mar ? marTexto(WX.mar) + ' <span style="opacity:.7">(modelo de 5–25 km: en bahías y canales es aproximado)</span>' : (WX.marErr || 'sin datos del mar: tocá 🔄'));
 }
 async function wxBuscar(silencioso) {
   const R = rutaActiva; if (!R) { if (!silencioso) toast('Elegí un recorrido primero'); return; }
   let la = 0, lo = 0; for (const p of R.ll) { la += p[0]; lo += p[1]; } la /= R.ll.length; lo /= R.ll.length;
   if (!silencioso) document.getElementById('wxInfo').textContent = 'Buscando el clima de ahora…';
-  try { const W = await wxTraer(la, lo); W.ruta = R.nombre; WX = W; wxGuardarDato(W); }
+  try {
+    const W = await wxTraer(la, lo); W.ruta = R.nombre;
+    try { W.mar = await marTraer(la, lo); if (!W.mar) W.marErr = 'sin datos del mar acá (lago o lugar sin modelo de olas)'; }   // v162
+    catch (e) { W.mar = null; W.marErr = 'no pude traer el mar: ' + (e.message || e); }
+    WX = W; wxGuardarDato(W);
+  }
   catch (e) { if (!silencioso) toast('No pude traer el clima: ' + (e.message || e)); }
   wxUI(); renderSesionVivo();
 }
@@ -7957,6 +8003,11 @@ function wxEncima(ctx, w, h, horizonY, R, dTotal, vel, en3D) {
   const W = wxPara(R); if (!W) return;
   const t = performance.now() / 1000, rel = wxRelativo(W, rumboCamara(R, distanciaEnRuta(R, dTotal)), t);
   wxAire(ctx, w, h, horizonY, W, en3D ? Object.assign({}, rel, { V: 0 }) : rel, t, vel || 0); wxFlecha(ctx, w - 36, 36, W, rel);   // v152: en 3D sin rachas de pantalla
+  if (W.mar && (W.mar.ola != null || W.mar.agua != null)) {   // v162: olas y agua, chiquito debajo de la flecha
+    const M = W.mar, txt = '🌊 ' + [M.ola != null ? M.ola.toFixed(1).replace('.', ',') + ' m' : '', M.agua != null ? Math.round(M.agua) + ' °C' : ''].filter(Boolean).join(' · ');
+    ctx.save(); ctx.font = '700 11px system-ui,sans-serif'; ctx.textAlign = 'right'; ctx.lineJoin = 'round'; ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,.65)'; ctx.fillStyle = '#cfe9ff';
+    ctx.strokeText(txt, w - 8, 36 + 20 + 50); ctx.fillText(txt, w - 8, 36 + 20 + 50);   // debajo de "de frente/de cola" ctx.restore();
+  }
 }
 // v115: diagnóstico dentro de la app (en el celular no hay herramientas de desarrollador): los datos de orillas alrededor de donde estás parado en la vista previa,
 // para poder reproducir en la compu un artefacto de la escena (cuñas, franjas) sin tener la ruta
@@ -8592,7 +8643,7 @@ function dibujarK3D(ctx, w, h, horizonY) {
     const dtG = k3dGLast ? Math.min(0.1, (now - k3dGLast) / 1000) : 0; k3dGT = (k3dGT + (gCad / 15) * dtG) % 8; }
   k3dGLast = now;
   const ok = K3D.draw(ctx, w, h, { key: R.nombre + '|' + (R.sentido || '') + '|' + Math.round(R.L), o: k3dPaquete(R), dRuta: d, Lapp: R.L, velMs: vel, cad, T: tGlobalVivo,
-    ghost: dGhost != null ? distanciaEnRuta(R, dGhost) : null, ghostT: k3dGT, ghostCad: gCad, clima: k3dClima(R), cam: k3dCam, wind: wxPara(R), kf: typeof editorDatos !== 'undefined' ? editorDatos : null });
+    ghost: dGhost != null ? distanciaEnRuta(R, dGhost) : null, ghostT: k3dGT, ghostCad: gCad, clima: k3dClima(R), olas: marOlasK3D(wxPara(R)), cam: k3dCam, wind: wxPara(R), kf: typeof editorDatos !== 'undefined' ? editorDatos : null });
   k3dActiva = ok;
   if (!ok) return false;
   if (now - k3dCamCartel < 1600) {   // v146: cartel de la cámara elegida
@@ -9987,7 +10038,8 @@ function dibujarReflejoMontanas(ctx, w, h, horizonY) {
 // giro (rad) y cuánto sube (px). Es movimiento del bote entero: no cambia ninguna pose ni medida del Editor.
 function movKayak(tG, s) {
   const f = (tG || 0) / 8 * 2 * Math.PI;
-  return { roll: 0.02 * Math.sin(f), sube: s * 0.012 * Math.sin(2 * f + 0.6) };
+  const k = marKVivo || 1;   // v162: con el mar real, más (o menos) hamaca
+  return { roll: 0.02 * Math.min(2, k) * Math.sin(f), sube: s * 0.012 * k * Math.sin(2 * f + 0.6) };
 }
 function conMovKayak(ctx, cx, gy, s, tG, fn) {
   const mv = movKayak(tG, s), py = gy + s * 0.3; // gira alrededor de la línea de flotación
