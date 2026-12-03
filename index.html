@@ -170,7 +170,7 @@
 </head>
 <body>
 <header>
-  <div class="titulowrap"><h1>Kayak Indoor</h1><span class="ver">v164</span></div>
+  <div class="titulowrap"><h1>Kayak Indoor</h1><span class="ver">v165</span></div>
 </header>
 <nav class="tabs">
   <button class="sel" onclick="cambiarTab('sesion')">🛶 Sesión</button>
@@ -188,6 +188,7 @@
       <h2>Sensores</h2>
       <button class="btn" onclick="conectarRelojBLE()">Conectar reloj (modo Carrera Virtual)</button>
       <div class="estado-conexion" id="estadoBLE">Sin conectar.</div>
+      <div id="diagCSC" style="font-size:12px;opacity:.8;margin-top:4px"></div>
       <button class="btn chico" onclick="conectarBandaHR()">Conectar banda de pulso aparte</button>
       <button class="btn chico" onclick="conectarSensorCadenciaBLE()">Conectar sensor de cadencia (BLE)</button>
       <button class="btn chico" id="btnCamSesion" onclick="toggleCamCadencia()">📷 Cámara</button>
@@ -2693,6 +2694,12 @@
          De Rumbo (misma entrega): la costa de OpenStreetMap se pide a los tres
          servidores a la vez, con hasta 60 s y un reintento (antes uno por vez y se
          cortaba a los 25 s: de ahí el mar:0).
+   v165: 📶 DIAGNÓSTICO DEL SENSOR DE VELOCIDAD (Hugo, 3-dic: "la versión 164 no detecta las rpm del sensor cyclami"). Simulé el
+         sensor (avisos CSC de manivela cada 200 ms) en v161 y en v164: las RPM llegan igual en las dos, la lectura del sensor no
+         cambió. Para ver en el teléfono qué pasa, debajo del estado de la conexión ahora dice cuántos avisos mandó el sensor, hace
+         cuánto, de qué tipo, cuántos dieron RPM y los bytes del último (CSC_DIAG, #diagCSC). Además: en wxEncima (v162) el
+         ctx.restore() del rótulo del mar había quedado adentro de un comentario, así que cada cuadro dejaba un save() abierto en
+         el canvas; con el clima prendido por defecto (v164) pasaba siempre en los recorridos con mar. Arreglado.
    v164: ☁️🌊 EL CLIMA REAL SE VE EN LA VISTA 3D (Hugo, 1-dic, con captura de la carrera: "ahora hay viento y nubes y ahí se ve el
          agua tranquila"). En la captura no estaba ni la flecha del viento: el clima venía apagado de fábrica y había que prenderlo
          en la tarjeta Recorrido. Ahora se ve por defecto (wxCfg: on sin guardar = prendido; cambiar la velocidad con el viento
@@ -4284,7 +4291,7 @@ async function conectarSensorCadenciaBLE() {
     estadoEl.textContent = 'Buscando sensor de cadencia...';
     estadoEl.className = 'estado-conexion';
     const device = await navigator.bluetooth.requestDevice({ filters: [{ services: ['cycling_speed_and_cadence'] }] });
-    dispositivoCadenciaBLE = device;
+    dispositivoCadenciaBLE = device; CSC_DIAG.n = 0; CSC_DIAG.conRpm = 0; CSC_DIAG.t = 0;
     cscUltimaManivela = null; cscUltimaRueda = null; cscEstadoPaladas = {}; cscUltimoRPM = null; cscTUltimoRPMValido = null; cscRevsAlUltimoPico = null;
     cadenciaBLEUltimaRx = Date.now();
     cadenciaBLEDesconexionManejada = false;
@@ -4350,8 +4357,20 @@ function registrarVueltasPorPalada() {
   }
 }
 
+// v165: diagnóstico del sensor adentro de la app (en el teléfono no hay herramientas): cuántos avisos llegaron, hace cuánto, de qué tipo
+// y cuántos dieron RPM. Separa "no llega nada" (sensor dormido, conectado a otro equipo) de "llega pero sin vueltas nuevas".
+const CSC_DIAG = { n: 0, conRpm: 0, t: 0, tipo: '', bytes: '' };
+setInterval(() => {
+  const el = document.getElementById('diagCSC'); if (!el) return;
+  if (!dispositivoCadenciaBLE) { el.textContent = ''; return; }
+  const hace = CSC_DIAG.t ? Math.round((Date.now() - CSC_DIAG.t) / 1000) : null;
+  el.textContent = CSC_DIAG.n === 0 ? '📶 Todavía no llegó ningún aviso del sensor: girá el volante. Si no cambia, el sensor puede estar dormido o conectado a otro equipo (reloj, otra app).'
+    : '📶 ' + CSC_DIAG.n + ' avisos · último hace ' + hace + ' s · ' + CSC_DIAG.tipo + ' · ' + CSC_DIAG.conRpm + ' con RPM · [' + CSC_DIAG.bytes + ']';
+}, 1000);
 function handleCSC(event) {
-  cadenciaBLEUltimaRx = Date.now(); // watchdog de canal zombi — ver comentario donde se declara
+  cadenciaBLEUltimaRx = Date.now();
+  try { const v0 = event.target.value, f0 = v0.getUint8(0), b = []; for (let i = 0; i < v0.byteLength; i++) b.push(v0.getUint8(i).toString(16).padStart(2, '0'));
+    CSC_DIAG.n++; CSC_DIAG.t = Date.now(); CSC_DIAG.bytes = b.join(' '); const k = f0 & 3; CSC_DIAG.tipo = k === 3 ? 'rueda+manivela' : k === 2 ? 'manivela (cadencia)' : k === 1 ? 'rueda (speed)' : 'sin datos'; } catch (e) { console.warn(e); } // watchdog de canal zombi — ver comentario donde se declara
   const v = event.target.value;
   const flags = v.getUint8(0);
   const hayRueda = !!(flags & 0x01), hayManivela = !!(flags & 0x02);
@@ -4372,6 +4391,7 @@ function handleCSC(event) {
     cscUltimaManivela = actualEvento;
   }
   if (rpm == null) return;
+  CSC_DIAG.conRpm++;
   cscUltimoRPM = rpm;
   cscTUltimoRPMValido = Date.now();
   const rpmEl = document.getElementById('hudRPM');
@@ -8038,7 +8058,8 @@ function wxEncima(ctx, w, h, horizonY, R, dTotal, vel, en3D) {
   if (W.mar && (W.mar.ola != null || W.mar.agua != null)) {   // v162: olas y agua, chiquito debajo de la flecha
     const M = W.mar, txt = '🌊 ' + [M.ola != null ? M.ola.toFixed(1).replace('.', ',') + ' m' : '', M.agua != null ? Math.round(M.agua) + ' °C' : ''].filter(Boolean).join(' · ');
     ctx.save(); ctx.font = '700 11px system-ui,sans-serif'; ctx.textAlign = 'right'; ctx.lineJoin = 'round'; ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,.65)'; ctx.fillStyle = '#cfe9ff';
-    ctx.strokeText(txt, w - 8, 36 + 20 + 50); ctx.fillText(txt, w - 8, 36 + 20 + 50);   // debajo de "de frente/de cola" ctx.restore();
+    ctx.strokeText(txt, w - 8, 36 + 20 + 50); ctx.fillText(txt, w - 8, 36 + 20 + 50);   // debajo de "de frente/de cola"
+    ctx.restore();   // v165: estaba adentro del comentario (v162): cada cuadro dejaba un save() abierto
   }
 }
 // v115: diagnóstico dentro de la app (en el celular no hay herramientas de desarrollador): los datos de orillas alrededor de donde estás parado en la vista previa,
