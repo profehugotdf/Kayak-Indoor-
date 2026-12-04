@@ -170,7 +170,7 @@
 </head>
 <body>
 <header>
-  <div class="titulowrap"><h1>Kayak Indoor</h1><span class="ver">v165</span></div>
+  <div class="titulowrap"><h1>Kayak Indoor</h1><span class="ver">v166</span></div>
 </header>
 <nav class="tabs">
   <button class="sel" onclick="cambiarTab('sesion')">🛶 Sesión</button>
@@ -2694,6 +2694,16 @@
          De Rumbo (misma entrega): la costa de OpenStreetMap se pide a los tres
          servidores a la vez, con hasta 60 s y un reintento (antes uno por vez y se
          cortaba a los 25 s: de ahí el mar:0).
+   v166: 💾 LAS SESIONES VAN A LA BASE INTERNA (IndexedDB), NO AL ESPACIO COMPARTIDO (Hugo, 3-dic: "tenemos que solucionar el
+         que no se graben sesiones por falta de memoria en el navegador"). kayak_sesiones guardaba TODO (muestras por
+         segundo y registros de diagnóstico) en localStorage, que son ~5 MB para TODAS las apps de profehugotdf.github.io
+         (en v94 ya pesaba 2 MB). Igual que Correr v103 y Bici v158: bigGet/bigSet en la base kayak_almacen (almacén
+         'datos'), con copia en memoria; migración verificada (se escribe, se relee y recién ahí se libera localStorage);
+         si no hay IndexedDB o falla, todo sigue en localStorage como antes. En localStorage, con la MISMA clave
+         kayak_sesiones, queda un RESUMEN sin lo pesado (puntos, logCSC, logCamara, logFrenada, logTramo), marcado
+         _resumen: true, para Mi plan (que lee las muestras de la base). Si la base no puede escribir, se avisa en
+         pantalla y se intenta en localStorage. Se pide almacenamiento persistente (navigator.storage.persist). La
+         tarjeta "Espacio de almacenamiento" dice dónde están las sesiones y cuánto ocupa el espacio compartido.
    v165: 📶 DIAGNÓSTICO DEL SENSOR DE VELOCIDAD (Hugo, 3-dic: "la versión 164 no detecta las rpm del sensor cyclami"). Simulé el
          sensor (avisos CSC de manivela cada 200 ms) en v161 y en v164: las RPM llegan igual en las dos, la lectura del sensor no
          cambió. Para ver en el teléfono qué pasa, debajo del estado de la conexión ahora dice cuántos avisos mandó el sensor, hace
@@ -3281,7 +3291,7 @@ function calcularUmbralProvisional(sesiones) {
   return null;
 }
 function recalcularUmbralAutomatico() {
-  const sesiones = lsGet(K_SESIONES, []);
+  const sesiones = bigGet(K_SESIONES, []);
   const mejorReal = calcularMejorEsfuerzoSostenido(sesiones, 20); // el protocolo Friel de verdad — siempre tiene prioridad si existe
   const provisional = mejorReal ? null : calcularUmbralProvisional(sesiones); // solo se busca si TODAVÍA no hay uno real de 20'+
   const candidato = mejorReal
@@ -3362,6 +3372,137 @@ function lsGet(key, def) {
   catch (e) { return def; }
 }
 function lsSet(key, val) { localStorage.setItem(key, JSON.stringify(val)); }
+/* ============================================================
+   v166: ALMACÉN GRANDE (IndexedDB) para las sesiones — igual que Correr v103 y Bici v158.
+   localStorage tiene ~5 MB para TODAS las apps de profehugotdf.github.io; las sesiones de Kayak
+   (muestras + registros) lo llenaban y una sesión nueva no se podía guardar.
+   - bigGet/bigSet reemplazan a lsGet/lsSet para kayak_sesiones. Guardan el texto JSON en memoria:
+     cada lectura devuelve una copia nueva, igual que lsGet. Cada escritura va a la base en segundo
+     plano, en orden.
+   - Hasta que la base abre (milisegundos al arrancar), o si no hay IndexedDB o falla, todo sigue en
+     localStorage exactamente como antes.
+   - En localStorage, con la MISMA clave, queda un RESUMEN para Mi plan: cada sesión sin los campos
+     pesados, marcada _resumen: true.
+   ============================================================ */
+const BIG_DB_NOMBRE = 'kayak_almacen', BIG_DB_STORE = 'datos';
+// CAMPOS_PESADOS_SESION (puntos y registros) es el mismo de la poda de v94, más abajo
+let bigDb = null;
+const bigCache = {}, bigEnBase = {}, bigColaEscritura = {};
+const ALMACEN_LOG = []; // lo que pasó con la base, para la tarjeta "Espacio de almacenamiento" (en el teléfono no hay consola)
+function almacenLog(msg) { ALMACEN_LOG.push(new Date().toLocaleTimeString() + ' ' + msg); if (ALMACEN_LOG.length > 30) ALMACEN_LOG.shift(); console.log('[almacén]', msg); }
+function bigGet(k, def) {
+  if (!bigEnBase[k]) return lsGet(k, def);
+  const t = bigCache[k];
+  return t != null ? JSON.parse(t) : def;
+}
+function bigSet(k, v) {
+  if (!bigEnBase[k]) { lsSet(k, v); return; } // modo localStorage: antes de abrir, sin base, o migración fallida (puede tirar error: lo maneja quien llama)
+  const t = JSON.stringify(v);
+  bigCache[k] = t;
+  bigEncolar(k, db => idbPut(db, k, t), v);
+  if (k === K_SESIONES) escribirResumenSesiones(v);
+}
+function bigEncolar(k, op, v) {
+  const previa = bigColaEscritura[k] || Promise.resolve();
+  bigColaEscritura[k] = previa.then(() => op(bigDb)).catch(e => {
+    // No perder datos: si la base no pudo escribir, se avisa y se intenta guardar todo en localStorage
+    almacenLog('no se pudo escribir ' + k + ' en la base (' + (e && e.message) + ')');
+    let ok = false;
+    try { localStorage.setItem(k, JSON.stringify(v)); ok = true; } catch (e2) {}
+    toast(ok ? '⚠️ La base interna falló: la sesión quedó guardada en el espacio compartido' : '⚠️ No se pudo guardar en la base interna ni en el espacio compartido. No cierres la app y avisá.');
+  });
+}
+function idbReq(rq) { return new Promise((res, rej) => { rq.onsuccess = () => res(rq.result); rq.onerror = () => rej(rq.error); }); }
+function idbGet(db, k) { return idbReq(db.transaction(BIG_DB_STORE, 'readonly').objectStore(BIG_DB_STORE).get(k)); }
+function idbPut(db, k, v) {
+  return new Promise((res, rej) => {
+    const tx = db.transaction(BIG_DB_STORE, 'readwrite');
+    tx.objectStore(BIG_DB_STORE).put(v, k);
+    tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error('transacción abortada'));
+  });
+}
+function abrirBaseKayak() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open(BIG_DB_NOMBRE, 1);
+    r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains(BIG_DB_STORE)) r.result.createObjectStore(BIG_DB_STORE); };
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error || new Error('no se pudo abrir la base'));
+    r.onblocked = () => rej(new Error('base bloqueada'));
+  });
+}
+function resumenSesion(s) {
+  const r = {};
+  for (const c in s) {
+    if (CAMPOS_PESADOS_SESION.includes(c)) continue;
+    if (Array.isArray(s[c]) && s[c].length > 100) continue;
+    r[c] = s[c];
+  }
+  r._resumen = true;
+  return r;
+}
+function escribirResumenSesiones(lista) {
+  // primero se saca lo que había y después se escribe el resumen: si el espacio estaba lleno, así igual entra
+  try { localStorage.removeItem(K_SESIONES); } catch (e) {}
+  try { localStorage.setItem(K_SESIONES, JSON.stringify(lista.map(resumenSesion))); }
+  catch (e) { almacenLog('no entró el resumen para Mi plan en el espacio compartido (' + e.message + ')'); }
+}
+// las de la base son las completas; de localStorage, una completa se agrega o reemplaza, un resumen nunca pisa a una completa
+function combinarSesiones(enBase, enLocal) {
+  const clave = x => x.id || x.fecha;
+  const mapa = new Map(enBase.map(x => [clave(x), x]));
+  for (const x of enLocal) {
+    const k = clave(x);
+    if (x._resumen) { if (!mapa.has(k)) mapa.set(k, x); continue; }
+    mapa.set(k, x);
+  }
+  return Array.from(mapa.values());
+}
+async function migrarClave(db, k) {
+  const parse = t => { try { return t ? JSON.parse(t) : []; } catch (e) { return []; } };
+  const leerLocal = () => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+  let enBaseTxt = await idbGet(db, k), lsTxt = leerLocal(), final, txt;
+  for (let intento = 0; ; intento++) {
+    final = combinarSesiones(parse(enBaseTxt), parse(lsTxt));
+    txt = JSON.stringify(final);
+    if (txt !== enBaseTxt) {
+      await idbPut(db, k, txt);
+      const vuelta = await idbGet(db, k);
+      if (vuelta !== txt) throw new Error('la copia leída de la base no coincide');
+      enBaseTxt = txt;
+    }
+    const ahora = leerLocal();
+    if (ahora === lsTxt) break;
+    if (intento >= 4) throw new Error('localStorage cambió durante la migración');
+    lsTxt = ahora;
+  }
+  // verificado: recién ahora pasa a la base y se libera localStorage (queda el resumen)
+  bigCache[k] = txt;
+  bigEnBase[k] = true;
+  escribirResumenSesiones(final);
+  return final.length;
+}
+async function initBigStore() {
+  if (!window.indexedDB) { almacenLog('este navegador no tiene IndexedDB: todo sigue en el espacio compartido'); return; }
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().then(ok => almacenLog('almacenamiento persistente: ' + (ok ? 'concedido' : 'no concedido por el navegador'))); } catch (e) {}
+  let db;
+  try { db = await abrirBaseKayak(); }
+  catch (e) { almacenLog('no se pudo abrir la base (' + e.message + '): todo sigue en el espacio compartido'); return; }
+  bigDb = db;
+  try { const n = await migrarClave(db, K_SESIONES); almacenLog('sesiones en la base interna (' + n + ')'); }
+  catch (e) { bigEnBase[K_SESIONES] = false; almacenLog('las sesiones siguen en el espacio compartido, no se borró nada (' + e.message + ')'); }
+}
+// cuánto ocupa cada app en el espacio compartido (localStorage) del sitio
+function usoEspacioCompartido() {
+  let total = 0; const porApp = {};
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i), n = k.length + (localStorage.getItem(k) || '').length; // en caracteres: el tope del navegador es ~5 millones
+      total += n; const app = (k.split('_')[0] || k);
+      porApp[app] = (porApp[app] || 0) + n;
+    }
+  } catch (e) {}
+  return { total, porApp };
+}
 
 function parseMMSS(txt) {
   if (!txt) return null;
@@ -3664,7 +3805,7 @@ function guardarSesionDeFrenada(frenada) {
 // la diferencia).
 function editarDistanciaTramoRPM(idSesion, distanciaNueva) {
   if (!distanciaNueva || distanciaNueva <= 0) { toast('Ingresá una distancia válida'); return; }
-  const sesiones = lsGet(K_SESIONES, []);
+  const sesiones = bigGet(K_SESIONES, []);
   const sesion = sesiones.find(s => s.id === idSesion);
   if (!sesion) { toast('No encontré esa sesión'); return; }
   const puntos = lsGet(K_CALIBRACION_RPM, []);
@@ -3675,7 +3816,7 @@ function editarDistanciaTramoRPM(idSesion, distanciaNueva) {
     if (aviso && !confirm(aviso + '\n\n¿Corregir igual?')) { toast('Corrección cancelada'); return; }
   }
   sesion.distanciaM = distanciaNueva;
-  lsSet(K_SESIONES, sesiones);
+  bigSet(K_SESIONES, sesiones);
   if (punto) {
     punto.distanciaM = distanciaNueva;
     lsSet(K_CALIBRACION_RPM, puntos);
@@ -3943,7 +4084,7 @@ function corregirFechasForma(registro, sesiones) {
 function repararFechasForma() {
   try {
     const reg = lsGet(K_FORMA_COMPARTIDA, []);
-    const r = corregirFechasForma(reg, lsGet(K_SESIONES, []));
+    const r = corregirFechasForma(reg, bigGet(K_SESIONES, []));
     if (r.cambios > 0) {
       lsSet(K_FORMA_COMPARTIDA, r.registro);
       toast('Forma: corregí el día de ' + r.cambios + (r.cambios === 1 ? ' sesión' : ' sesiones') + ' de kayak (estaban en día UTC)');
@@ -5561,7 +5702,7 @@ function gapFantasmaVivo(distanciaPropiaM, tSeg) {
 function obtenerFantasma() {
   const id = lsGet(K_FANTASMA_ID, null);
   if (!id) return null;
-  return lsGet(K_SESIONES, []).find(s => s.id === id) || null;
+  return bigGet(K_SESIONES, []).find(s => s.id === id) || null;
 }
 function seleccionarFantasma(id) {
   lsSet(K_FANTASMA_ID, id);
@@ -5606,7 +5747,7 @@ function toggleCarreraSeleccion(id) {
 // v160: la pestaña Carrera tiene su propio selector (Hugo, 27-nov: "esta solapa es inútil, no tiene ningún botón").
 // Lista las sesiones con track (las que se pueden correr), con atajos; usa la misma selección que el 🏁 de Historial.
 function carreraSesionesConTrack() {
-  return [...lsGet(K_SESIONES, [])].filter(s => s.puntos && s.puntos.length > 1).sort((a, b) => new Date(b.fecha) - new Date(a.fecha));
+  return [...bigGet(K_SESIONES, [])].filter(s => s.puntos && s.puntos.length > 1).sort((a, b) => new Date(b.fecha) - new Date(a.fecha));
 }
 function carreraElegirRapido(modo) {
   const ses = carreraSesionesConTrack();
@@ -5648,7 +5789,7 @@ function actualizarCardCarreraSeleccion() {
   if (!card || !lista) return;
   if (!carreraSeleccion.length) { card.style.display = 'none'; return; }
   card.style.display = 'block';
-  const sesiones = lsGet(K_SESIONES, []);
+  const sesiones = bigGet(K_SESIONES, []);
   lista.innerHTML = carreraSeleccion.map(id => {
     const s = sesiones.find(x => x.id === id);
     if (!s) return '';
@@ -5704,7 +5845,7 @@ const CARRERA_COLORES = ['#4FD8C4', '#E8B84B', '#FF6B57', '#B48CFF', '#6FB7FF', 
 
 function verCarreraVirtual() {
   if (!carreraSeleccion.length) return;
-  const sesiones = lsGet(K_SESIONES, []);
+  const sesiones = bigGet(K_SESIONES, []);
   carreraCorredores = carreraSeleccion
     .map((id, i) => {
       const s = sesiones.find(x => x.id === id);
@@ -9227,16 +9368,16 @@ function velocidadSuavizadaEnPuntos(puntos, ventanaSeg) {
 // lujo para investigar bugs puntuales, no lo esencial) y reintenta guardar el resto. Devuelve
 // {ok, recortada} para que quien llama sepa qué pasó y pueda avisar en consecuencia.
 function guardarSesionConReintento(sesion) {
-  const sesiones = lsGet(K_SESIONES, []);
+  const sesiones = bigGet(K_SESIONES, []);
   sesiones.push(sesion);
   try {
-    lsSet(K_SESIONES, sesiones);
+    bigSet(K_SESIONES, sesiones);
     return { ok: true, recortada: false };
   } catch (err) {
     console.error('No entró en localStorage con los registros de diagnóstico completos, reintento sin ellos:', err);
     sesiones[sesiones.length - 1] = { ...sesion, logCamara: [], logCSC: [], logFrenada: [], logTramo: [] };
     try {
-      lsSet(K_SESIONES, sesiones);
+      bigSet(K_SESIONES, sesiones);
       return { ok: true, recortada: true };
     } catch (err2) {
       console.error('Tampoco entró ni siquiera sin los registros de diagnóstico:', err2);
@@ -9372,7 +9513,7 @@ function generarTCX(sesion) {
     '<Lap StartTime="' + t0.toISOString() + '">' + lap + '</Lap></Activity></Activities></TrainingCenterDatabase>';
 }
 function exportarSesionTCX(id) {
-  const sesion = lsGet(K_SESIONES, []).find(x => x.id === id);
+  const sesion = bigGet(K_SESIONES, []).find(x => x.id === id);
   if (!sesion) { toast('No encontré esa sesión'); return; }
   const xml = generarTCX(sesion);
   const blob = new Blob([xml], { type: 'application/vnd.garmin.tcx+xml' });
@@ -9390,7 +9531,7 @@ function exportarSesionTCX(id) {
 // TCX no lleva porque no son campos que ese formato entienda. Pensado para mandarme una sesión
 // completa a analizar, no para importar en otra app.
 function exportarSesionJSON(id) {
-  const sesion = lsGet(K_SESIONES, []).find(x => x.id === id);
+  const sesion = bigGet(K_SESIONES, []).find(x => x.id === id);
   if (!sesion) { toast('No encontré esa sesión'); return; }
   const blob = new Blob([JSON.stringify(sesion, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
@@ -9464,7 +9605,7 @@ function guardarSesionManual() {
 function renderHistorial() {
   renderForma();
   renderEspacioAlmacenamiento();
-  const sesiones = [...lsGet(K_SESIONES, [])].sort((a, b) => new Date(b.fecha) - new Date(a.fecha));
+  const sesiones = [...bigGet(K_SESIONES, [])].sort((a, b) => new Date(b.fecha) - new Date(a.fecha));
   const tbody = document.getElementById('tablaSesiones');
   if (!sesiones.length) {
     tbody.innerHTML = '<tr class="vacia"><td colspan="8">Sin sesiones todavía</td></tr>';
@@ -9497,7 +9638,7 @@ function renderHistorial() {
   actualizarCardCarreraSeleccion();
 }
 function mostrarDetalleSesion(id) {
-  const sesion = lsGet(K_SESIONES, []).find(s => s.id === id);
+  const sesion = bigGet(K_SESIONES, []).find(s => s.id === id);
   if (!sesion) return;
   const card = document.getElementById('cardDetalleSesion');
   document.getElementById('detalleFecha').textContent = formatearFecha(sesion.fecha) + ' · ' + segAHMS(sesion.duracionSeg) + ' · ' + sesion.distanciaM + 'm';
@@ -9642,7 +9783,7 @@ function toggleEvolucionSesiones() {
   const card = document.getElementById('cardEvolucionSesiones');
   card.style.display = evolucionSesionesAbierta ? 'block' : 'none';
   if (evolucionSesionesAbierta) {
-    const evolucion = calcularEvolucionSesiones(lsGet(K_SESIONES, []));
+    const evolucion = calcularEvolucionSesiones(bigGet(K_SESIONES, []));
     dibujarGraficoLinea('graficaEvolVelocidad', evolucion.velocidad.map(p => p.valor), '#4FD8C4');
     dibujarGraficoLinea('graficaEvolPulso', evolucion.pulso.map(p => p.valor), '#ff6b6b');
     dibujarGraficoLinea('graficaEvolCadencia', evolucion.cadencia.map(p => p.valor), '#e8b84b');
@@ -9703,11 +9844,15 @@ function leerNRecientes() {
 function renderEspacioAlmacenamiento() {
   const el = document.getElementById('tamanioActualSesiones');
   if (!el) return;
-  const sesiones = lsGet(K_SESIONES, []);
+  const sesiones = bigGet(K_SESIONES, []);
   const kbActual = (JSON.stringify(sesiones).length / 1024).toFixed(1);
   const n = leerNRecientes();
   const plan = calcularPlanDePoda(sesiones, n);
-  el.textContent = sesiones.length + ' sesiones guardadas, ~' + kbActual + ' KB' +
+  const uso = usoEspacioCompartido(), top = Object.entries(uso.porApp).sort((a, b) => b[1] - a[1]).slice(0, 5); // v166
+  const dondeTxt = (bigEnBase[K_SESIONES] ? '💾 Las sesiones están en la base interna de Kayak (sin el límite del espacio compartido). ' : '⚠️ Las sesiones están en el espacio compartido del navegador (~5 MB para todas las apps). ') +
+    'Espacio compartido usado: ~' + Math.round(uso.total / 1024) + ' KB de ~5000' + (top.length ? ' (' + top.map(([a, b]) => a + ' ' + Math.round(b / 1024) + ' KB').join(', ') + ')' : '') + '.' +
+    (ALMACEN_LOG.length ? ' Último: ' + ALMACEN_LOG[ALMACEN_LOG.length - 1] : '');
+  el.textContent = dondeTxt + ' ' + sesiones.length + ' sesiones guardadas, ~' + kbActual + ' KB' +
     (plan.cantidadAfectada > 0 ? ' — ' + plan.cantidadAfectada + ' más viejas que las últimas ' + n + ' que se podrían archivar (~' + (plan.bytesLiberados / 1024).toFixed(1) + ' KB liberables)' : ' — nada para archivar con las últimas ' + n + ' conservadas');
   const elSeleccion = document.getElementById('resumenSeleccionPoda');
   const btnSeleccion = document.getElementById('btnPodarSeleccionadas');
@@ -9725,7 +9870,7 @@ function renderEspacioAlmacenamiento() {
 // ejecuta la poda DE VERDAD — muestra los números reales antes de tocar nada, y solo hace algo si
 // se confirma. A pedido de Hugo: nunca automática, siempre explícita.
 function archivarSesionesViejas() {
-  const sesiones = lsGet(K_SESIONES, []);
+  const sesiones = bigGet(K_SESIONES, []);
   const n = leerNRecientes();
   const plan = calcularPlanDePoda(sesiones, n);
   if (plan.cantidadAfectada === 0) {
@@ -9738,7 +9883,7 @@ function archivarSesionesViejas() {
     'Espacio actual: ' + kbAntes + ' KB\nSe liberarían aproximadamente: ' + kbLiberados + ' KB\n\n' +
     'Esto no se puede deshacer (los registros crudos se pierden — hacé un backup en JSON antes si los querés conservar). ¿Continuar?';
   if (!confirm(mensaje)) { toast('Archivado cancelado'); return; }
-  lsSet(K_SESIONES, plan.sesiones);
+  bigSet(K_SESIONES, plan.sesiones);
   toast('Listo — ' + plan.cantidadAfectada + ' sesiones archivadas, ~' + kbLiberados + ' KB liberados');
   renderEspacioAlmacenamiento();
   renderHistorial();
@@ -9777,7 +9922,7 @@ function calcularPlanDePodaPorIds(sesiones, idsAPodar) {
 // archivarSesionesViejas(): números reales en un confirm() antes de tocar nada, nunca automática.
 function archivarSesionesSeleccionadas() {
   if (!sesionesSeleccionadasPoda.size) { toast('No marcaste ninguna sesión'); return; }
-  const sesiones = lsGet(K_SESIONES, []);
+  const sesiones = bigGet(K_SESIONES, []);
   const plan = calcularPlanDePodaPorIds(sesiones, [...sesionesSeleccionadasPoda]);
   if (plan.cantidadAfectada === 0) {
     toast('Las sesiones marcadas ya no tienen datos crudos para archivar — nada que hacer');
@@ -9792,19 +9937,19 @@ function archivarSesionesSeleccionadas() {
     'Se liberarían aproximadamente: ' + kbLiberados + ' KB\n\n' +
     'Esto no se puede deshacer (los registros crudos se pierden — hacé un backup en JSON antes si los querés conservar). ¿Continuar?';
   if (!confirm(mensaje)) { toast('Archivado cancelado'); return; }
-  lsSet(K_SESIONES, plan.sesiones);
+  bigSet(K_SESIONES, plan.sesiones);
   sesionesSeleccionadasPoda.clear();
   toast('Listo — ' + plan.cantidadAfectada + ' ' + palabraSesiones + ' archivada' + (plan.cantidadAfectada === 1 ? '' : 's') + ', ~' + kbLiberados + ' KB liberados');
   renderEspacioAlmacenamiento();
   renderHistorial();
 }
 function eliminarSesion(id) {
-  const sesiones = lsGet(K_SESIONES, []);
+  const sesiones = bigGet(K_SESIONES, []);
   const sesion = sesiones.find(s => s.id === id);
   if (!sesion) return;
   const fecha = formatearFecha(sesion.fecha);
   if (!confirm('¿Eliminar la sesión del ' + fecha + ' (' + sesion.distanciaM + 'm)? Esto no se puede deshacer.')) return;
-  lsSet(K_SESIONES, sesiones.filter(s => s.id !== id));
+  bigSet(K_SESIONES, sesiones.filter(s => s.id !== id));
   // saca también su aporte a la Forma combinada (si no, quedaría un TSS fantasma sumando aunque
   // la sesión ya no exista) y la saca de fantasma si era la elegida
   lsSet(K_FORMA_COMPARTIDA, lsGet(K_FORMA_COMPARTIDA, []).filter(r => r.id !== id));
@@ -10853,6 +10998,11 @@ function cambiarTab(nombre) {
 }
 
 repararFechasForma(); // v135
+initBigStore().then(() => { // v166: con las sesiones ya en la base, se reparan fechas y se vuelve a dibujar lo que las usa
+  try { repararFechasForma(); } catch (e) {}
+  try { renderHistorial(); renderFantasmaEnSesion(); renderEspacioAlmacenamiento(); } catch (e) {}
+  try { if (typeof renderCarreraElegir === 'function') renderCarreraElegir(); } catch (e) {}
+});
 renderCalibracion();
 renderCalibRPM();
 renderPruebasFrenada();
