@@ -170,7 +170,7 @@
 </head>
 <body>
 <header>
-  <div class="titulowrap"><h1>Kayak Indoor</h1><span class="ver">v166</span></div>
+  <div class="titulowrap"><h1>Kayak Indoor</h1><span class="ver">v167</span></div>
 </header>
 <nav class="tabs">
   <button class="sel" onclick="cambiarTab('sesion')">🛶 Sesión</button>
@@ -684,7 +684,7 @@
       <h2>Sesiones de kayak</h2>
       <div style="overflow-x:auto; -webkit-overflow-scrolling:touch;">
         <table class="lista">
-          <thead><tr><th></th><th>Fecha</th><th>Dur.</th><th>Dist.</th><th>TSS</th><th></th><th></th><th></th><th></th></tr></thead>
+          <thead><tr><th>Fecha</th><th>Dur.</th><th>Dist.</th><th>TSS</th><th></th><th></th><th></th><th></th></tr></thead>
           <tbody id="tablaSesiones"><tr class="vacia"><td colspan="9">Sin sesiones todavía</td></tr></tbody>
         </table>
       </div>
@@ -692,21 +692,10 @@
     </div>
     <div class="card">
       <h2>Espacio de almacenamiento</h2>
-      <p class="nota">Cada sesión con cámara/BLE guarda el registro crudo punto por punto (lo que
-        alimenta las gráficas del detalle y sirve para diagnosticar) — con el tiempo, eso puede
-        ocupar bastante en el almacenamiento del navegador, compartido con todo lo demás. Esto
-        NUNCA corre solo — vos decidís cuándo, y podés hacer un backup (JSON de cada sesión)
-        antes si querés. El resumen (fecha, duración, distancia, TSS, pulso, etc.) se conserva
-        siempre en TODAS las sesiones — lo que se poda es solo el detalle crudo de las viejas.</p>
-      <p class="nota" style="margin-top:8px;">Conservar el detalle completo en las últimas
-        <input type="number" inputmode="numeric" id="inputNRecientes" value="10" min="1" style="width:60px; padding:6px; border-radius:6px; border:1px solid var(--borde); background:var(--panel2); color:var(--texto); font-family:var(--mono); text-align:center;" onchange="renderEspacioAlmacenamiento()">
-        sesiones — el resto de las que sean más viejas quedan solo con el resumen.</p>
+      <p class="nota">Las sesiones, con todo su detalle (muestras y registros), van a la base interna de Kayak,
+        que no tiene el límite del espacio compartido del navegador (v166). En el espacio compartido queda solo un
+        resumen para Mi plan. Por eso ya no hace falta archivar sesiones viejas.</p>
       <p class="nota" style="margin-top:8px;" id="tamanioActualSesiones"></p>
-      <button class="btn chico" style="margin-top:8px;" onclick="archivarSesionesViejas()">🗄 Archivar sesiones viejas</button>
-      <p class="nota" style="margin-top:10px; font-weight:700;">O elegí puntuales: marcá la
-        casilla al lado de cada sesión en la tabla de abajo y archivá solo esas.</p>
-      <p class="nota" id="resumenSeleccionPoda" style="margin-top:4px;"></p>
-      <button class="btn chico" id="btnPodarSeleccionadas" style="margin-top:6px; display:none; color:var(--pulso);" onclick="archivarSesionesSeleccionadas()">🗄 Archivar las marcadas</button>
     </div>
     <div class="card" id="cardEvolucionSesiones" style="display:none;">
       <div class="fila" style="justify-content:space-between; align-items:center;">
@@ -2694,6 +2683,12 @@
          De Rumbo (misma entrega): la costa de OpenStreetMap se pide a los tres
          servidores a la vez, con hasta 60 s y un reintento (antes uno por vez y se
          cortaba a los 25 s: de ahí el mar:0).
+   v167: 🗄 SIN "ARCHIVAR SESIONES VIEJAS" (Hugo, 3-dic, con captura de la tarjeta Espacio de almacenamiento ya con la v166:
+         "podríamos sacar la opción de archivar sesiones viejas si ya no se va a usar"). Con las sesiones en la base interna,
+         archivar solo borraba el detalle sin liberar el espacio compartido. Se sacaron de la tarjeta el texto de la poda, las
+         "últimas N", los botones y la casilla de cada fila del Historial; la tarjeta queda con dónde están las sesiones y cuánto
+         ocupa cada app. Las funciones de poda (calcularPlanDePoda…) quedan sin uso, por si la base no abre (solo ahí el texto
+         todavía dice cuánto se podría liberar).
    v166: 💾 LAS SESIONES VAN A LA BASE INTERNA (IndexedDB), NO AL ESPACIO COMPARTIDO (Hugo, 3-dic: "tenemos que solucionar el
          que no se graben sesiones por falta de memoria en el navegador"). kayak_sesiones guardaba TODO (muestras por
          segundo y registros de diagnóstico) en localStorage, que son ~5 MB para TODAS las apps de profehugotdf.github.io
@@ -9617,11 +9612,7 @@ function renderHistorial() {
     const esFantasma = s.id === fantasmaActualId;
     const tieneTrack = s.puntos && s.puntos.length > 0;
     const enCarrera = carreraSeleccion.includes(s.id);
-    const tienePesoQueSacar = CAMPOS_PESADOS_SESION.some(campo => s[campo] && s[campo].length > 0);
-    return '<tr>' +
-    '<td>' + (tienePesoQueSacar
-      ? '<input type="checkbox" ' + (sesionesSeleccionadasPoda.has(s.id) ? 'checked' : '') + ' onchange="toggleSeleccionPoda(\'' + s.id + '\')" style="width:20px; height:20px;">'
-      : '') + '</td>' +
+    return '<tr>' + // v167: sin la casilla para archivar (las sesiones están en la base interna)
     '<td><a href="javascript:void(0)" onclick="mostrarDetalleSesion(\'' + s.id + '\')" style="color:var(--ritmo); text-decoration:underline;">' + (s.manual ? '✍️ ' : s.esCalibracion ? '📏 ' : s.esCalibracionFrenada ? '🛑 ' : '') + formatearFecha(s.fecha) + '</a></td>' +
     '<td>' + segAHMS(s.duracionSeg) + '</td>' +
     '<td>' + s.distanciaM + 'm</td>' +
@@ -9852,8 +9843,9 @@ function renderEspacioAlmacenamiento() {
   const dondeTxt = (bigEnBase[K_SESIONES] ? '💾 Las sesiones están en la base interna de Kayak (sin el límite del espacio compartido). ' : '⚠️ Las sesiones están en el espacio compartido del navegador (~5 MB para todas las apps). ') +
     'Espacio compartido usado: ~' + Math.round(uso.total / 1024) + ' KB de ~5000' + (top.length ? ' (' + top.map(([a, b]) => a + ' ' + Math.round(b / 1024) + ' KB').join(', ') + ')' : '') + '.' +
     (ALMACEN_LOG.length ? ' Último: ' + ALMACEN_LOG[ALMACEN_LOG.length - 1] : '');
-  el.textContent = dondeTxt + ' ' + sesiones.length + ' sesiones guardadas, ~' + kbActual + ' KB' +
-    (plan.cantidadAfectada > 0 ? ' — ' + plan.cantidadAfectada + ' más viejas que las últimas ' + n + ' que se podrían archivar (~' + (plan.bytesLiberados / 1024).toFixed(1) + ' KB liberables)' : ' — nada para archivar con las últimas ' + n + ' conservadas');
+  el.textContent = dondeTxt + ' ' + sesiones.length + ' sesiones guardadas, ~' + kbActual + ' KB.';
+  if (bigEnBase[K_SESIONES]) return; // v167: con la base interna no se archiva nada
+  el.textContent += (plan.cantidadAfectada > 0 ? ' — ' + plan.cantidadAfectada + ' más viejas que las últimas ' + n + ' que se podrían archivar (~' + (plan.bytesLiberados / 1024).toFixed(1) + ' KB liberables)' : ' — nada para archivar con las últimas ' + n + ' conservadas');
   const elSeleccion = document.getElementById('resumenSeleccionPoda');
   const btnSeleccion = document.getElementById('btnPodarSeleccionadas');
   if (elSeleccion && btnSeleccion) {
